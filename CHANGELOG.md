@@ -4,6 +4,25 @@ All notable changes to Piggyback are documented here.
 This project follows [Semantic Versioning](https://semver.org/): the Papyrus API is the public
 contract, and no released function ever changes signature.
 
+## [1.4.0] - Unreleased
+
+### Added
+
+- **`AttachInstant(...)`**: same as `Attach`, without the entry transition. The actor is placed on its
+  anchor from the first frame, for mods that bring it there themselves with a paired animation.
+  Requested by the author of *Carry Me*.
+- **`GetHost(akPet)`** and **`GetRiders(akHost)`**: who carries whom.
+- **Mod events** `Piggyback_Attached` (the actor reached its anchor) and `Piggyback_Released` (the actor
+  is free again, with the reason: `Detached`, `Died`, `HostDied` or `Gone`). The end of `Detach` can now
+  be detected exactly, instead of waiting a fixed time.
+- `GetVersion()` returns `10400`.
+
+### Changed
+
+- **The dead are released automatically.** A carried actor that dies is let go on the spot, so its
+  body falls naturally; an actor whose host dies is set down normally. `Attach` refuses a dead actor.
+  Until now, a dead actor stayed attached until the mod detached it.
+
 ## [1.3.0] - 2026-10-22
 
 Two options requested while making *Carry Them* (carrying an NPC in your arms). Nothing changes for

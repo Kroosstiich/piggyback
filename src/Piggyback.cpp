@@ -4,6 +4,7 @@
 #include <cmath>
 #include <mutex>
 #include <unordered_map>
+#include <vector>
 
 namespace
 {
@@ -177,7 +178,39 @@ namespace
 		RE::NiPoint3 lagVel;
 		RE::NiPoint3 prevRidePos;
 		bool         lagActive{ false };
+
+		// Mod events (1.4.0): Piggyback_Attached is sent once, when the rider first reaches its anchor;
+		// releaseReason is the reason Piggyback_Released will carry at the end of the exit transition.
+		bool        attachedNotified{ false };
+		const char* releaseReason{ "Detached" };
 	};
+
+	// A mod event waiting to be sent. Collected under the lock, sent after it is released, so a listener
+	// that calls back into the API on the same thread cannot deadlock.
+	struct PendingEvent
+	{
+		RE::Actor*  pet;
+		const char* name;
+		const char* reason;
+	};
+
+	// Papyrus: RegisterForModEvent("Piggyback_Released", "OnReleased") then
+	// Event OnReleased(string asEventName, string asReason, float afUnused, Form akSender), akSender
+	// being the rider. Piggyback_Attached has an empty reason.
+	void SendEvents(const std::vector<PendingEvent>& a_events)
+	{
+		if (a_events.empty()) {
+			return;
+		}
+		auto* const source = SKSE::GetModCallbackEventSource();
+		if (!source) {
+			return;
+		}
+		for (const auto& e : a_events) {
+			SKSE::ModCallbackEvent evt{ e.name, e.reason, 0.0f, e.pet };
+			source->SendEvent(&evt);
+		}
+	}
 
 	// NOTE - a post-release trace (position and angles sampled for several seconds after each drop)
 	// lived here while the "rider falls through the floor" bug was being chased. It earned its keep:
@@ -406,6 +439,9 @@ namespace
 	// path, so this asks the game to sort it out rather than forcing anything.
 	void RecoverFromKnockdown(RE::Actor* a_actor)
 	{
+		if (a_actor->IsDead()) {
+			return;  // a corpse is meant to lie down: asking it to get up would fight its ragdoll
+		}
 		const auto knock = a_actor->AsActorState()->GetKnockState();
 		if (knock == RE::KNOCK_STATE_ENUM::kNormal && !a_actor->IsInRagdollState()) {
 			return;  // nothing to do, and nothing touched in the overwhelmingly common case
@@ -507,15 +543,59 @@ namespace
 			a_nodePos.z + a_offset.z
 		};
 	}
+
+	// Starts the exit transition. Caller holds g_mutex. Shared by Detach and the host-death release.
+	void BeginDetach(RE::Actor* a_pet, AttachData& a_data)
+	{
+		// Not removed straight away: the actor is set down behind the host over kBlendOut seconds,
+		// otherwise it is released in mid-air and falls hard.
+		a_data.detaching = true;
+		a_data.blend = 0.0f;
+		a_data.fromPos = a_pet->GetPosition();
+
+		// Collision comes back NOW, at the start of the exit, not partway through and not at the end.
+		// For the whole descent the actor is a normal, solid actor that the rig merely carries down to
+		// the ground - so by the time it is let go, it has been colliding normally for most of a
+		// second and there is nothing left to re-synchronise.
+		//
+		// Handing it back late was tried twice (at the end, then halfway) and neither worked: the log
+		// showed the layer correctly restored to 30 while the creature still ended up under the floor.
+		// The lesson was that the moment of handover was the problem, not the handover itself.
+		a_data.collisionReleased = true;
+		RestoreCollision(a_pet, a_data);
+
+		// Put the animation graph back to idle before handing the actor over.
+		//
+		// While carried, the rig forwards the host's movement and sprint events so the creature plays
+		// its walk instead of standing frozen. Releasing it mid-stride left the graph running a
+		// locomotion animation for a creature that is no longer moving anywhere - and an animation
+		// playing on the spot moves the MESH while the actor's own pitch and roll stay at zero. That
+		// is what "spinning like a fairground ride" was: not the actor turning, but an animation left
+		// running. Measured: pitch and roll logged at 0.0 throughout, only the mesh appeared to turn.
+		//
+		// Same reasoning as the SprintStop already sent on state changes, applied to the one state
+		// change that had been overlooked: the end of the ride.
+		if (a_data.moveState == 2) {
+			a_pet->NotifyAnimationGraph("SprintStop");
+		}
+		a_pet->NotifyAnimationGraph("moveStop");
+		a_data.moveState = 0;
+	}
 }
 
 namespace Piggyback
 {
 	bool Attach(RE::Actor* a_pet, RE::Actor* a_host, RE::BSFixedString a_node,
-		float a_x, float a_y, float a_z, bool a_matchRotation)
+		float a_x, float a_y, float a_z, bool a_matchRotation, bool a_instant)
 	{
 		if (!a_pet || !a_host) {
 			SKSE::log::warn("Attach refused: invalid actor (pet or host is null).");
+			return false;
+		}
+		// Since 1.4.0 the dead are released automatically: accepting one here would only drop it again
+		// on the next frame. Refused up front instead, like ApproachAndAttach always did.
+		if (a_pet->IsDead() || a_host->IsDead()) {
+			SKSE::log::warn("Attach refused: pet {:08X} or host {:08X} is dead.", a_pet->GetFormID(), a_host->GetFormID());
 			return false;
 		}
 
@@ -546,7 +626,9 @@ namespace Piggyback
 		data.offsetTarget = data.offset;  // no smoothing on attach, the entry transition covers it
 		data.matchRotation = a_matchRotation;
 		data.fromPos = a_pet->GetPosition();  // starting point of the entry transition
-		data.blend = 0.0f;
+		// Instant: the entry transition is simply already over, so the very first frame places the pet
+		// on its anchor and everything that waits for the end of the entry (follow lag) starts at once.
+		data.blend = a_instant ? 1.0f : 0.0f;
 		data.detaching = false;
 		g_attached[a_pet->GetFormID()] = data;
 
@@ -560,8 +642,8 @@ namespace Piggyback
 
 		// State of the rider's collision proxy, logged once so a bug report says whether the rig could
 		// act on it at all rather than leaving it to be guessed.
-		SKSE::log::info("Attach: pet {:08X} -> host {:08X}, node '{}', offset ({}, {}, {}), matchRot={}",
-			a_pet->GetFormID(), a_host->GetFormID(), a_node.c_str(), a_x, a_y, a_z, a_matchRotation);
+		SKSE::log::info("Attach: pet {:08X} -> host {:08X}, node '{}', offset ({}, {}, {}), matchRot={}, instant={}",
+			a_pet->GetFormID(), a_host->GetFormID(), a_node.c_str(), a_x, a_y, a_z, a_matchRotation, a_instant);
 		// Knock state and ragdoll are logged on attach because a creature that was left knocked down
 		// stays that way across saves: the mesh lies on its side while the actor's own angles read
 		// perfectly upright, which looks exactly like a rotation bug and is not one.
@@ -606,39 +688,7 @@ namespace Piggyback
 			return true;  // already detaching
 		}
 
-		// Not removed straight away: the actor is set down behind the host over kBlendOut seconds,
-		// otherwise it is released in mid-air and falls hard.
-		it->second.detaching = true;
-		it->second.blend = 0.0f;
-		it->second.fromPos = a_pet->GetPosition();
-
-		// Collision comes back NOW, at the start of the exit, not partway through and not at the end.
-		// For the whole descent the actor is a normal, solid actor that the rig merely carries down to
-		// the ground - so by the time it is let go, it has been colliding normally for most of a
-		// second and there is nothing left to re-synchronise.
-		//
-		// Handing it back late was tried twice (at the end, then halfway) and neither worked: the log
-		// showed the layer correctly restored to 30 while the creature still ended up under the floor.
-		// The lesson was that the moment of handover was the problem, not the handover itself.
-		it->second.collisionReleased = true;
-		RestoreCollision(a_pet, it->second);
-
-		// Put the animation graph back to idle before handing the actor over.
-		//
-		// While carried, the rig forwards the host's movement and sprint events so the creature plays
-		// its walk instead of standing frozen. Releasing it mid-stride left the graph running a
-		// locomotion animation for a creature that is no longer moving anywhere - and an animation
-		// playing on the spot moves the MESH while the actor's own pitch and roll stay at zero. That
-		// is what "spinning like a fairground ride" was: not the actor turning, but an animation left
-		// running. Measured: pitch and roll logged at 0.0 throughout, only the mesh appeared to turn.
-		//
-		// Same reasoning as the SprintStop already sent on state changes, applied to the one state
-		// change that had been overlooked: the end of the ride.
-		if (it->second.moveState == 2) {
-			a_pet->NotifyAnimationGraph("SprintStop");
-		}
-		a_pet->NotifyAnimationGraph("moveStop");
-		it->second.moveState = 0;
+		BeginDetach(a_pet, it->second);
 
 		SKSE::log::info("Detach: pet {:08X} (exit transition, collision restored to layer {}, animation reset)",
 			a_pet->GetFormID(), GetProxyLayer(a_pet));
@@ -777,6 +827,33 @@ namespace Piggyback
 		return true;
 	}
 
+	RE::Actor* GetHost(RE::Actor* a_pet)
+	{
+		if (!a_pet) {
+			return nullptr;
+		}
+		std::lock_guard lock(g_mutex);
+		const auto it = g_attached.find(a_pet->GetFormID());
+		return it == g_attached.end() ? nullptr : RE::TESForm::LookupByID<RE::Actor>(it->second.host);
+	}
+
+	std::vector<RE::Actor*> GetRiders(RE::Actor* a_host)
+	{
+		std::vector<RE::Actor*> riders;
+		if (!a_host) {
+			return riders;
+		}
+		std::lock_guard lock(g_mutex);
+		for (const auto& [formID, data] : g_attached) {
+			if (data.host == a_host->GetFormID()) {
+				if (auto* pet = RE::TESForm::LookupByID<RE::Actor>(formID)) {
+					riders.push_back(pet);
+				}
+			}
+		}
+		return riders;
+	}
+
 	void ReleaseAll(const char* a_reason)
 	{
 		std::lock_guard lock(g_mutex);
@@ -811,7 +888,8 @@ namespace Piggyback
 
 	void UpdateAll(float a_delta)
 	{
-		std::lock_guard lock(g_mutex);
+		std::vector<PendingEvent> events;
+		std::unique_lock          lock(g_mutex);
 		if (g_attached.empty()) {
 			return;  // overwhelmingly the common case: return immediately, negligible per-frame cost
 		}
@@ -826,9 +904,26 @@ namespace Piggyback
 				// dropping the entry, otherwise it stays a ghost nothing can bump into.
 				if (pet) {
 					RestoreCollision(pet, data);
+					events.push_back({ pet, "Piggyback_Released", "Gone" });
 				}
 				it = g_attached.erase(it);
 				continue;
+			}
+
+			// Death (1.4.0). A dead rider is let go on the spot, with no exit arc: carrying a corpse down
+			// would fight its ragdoll, and holding it in place would leave it standing in mid-air.
+			if (pet->IsDead()) {
+				RestoreCollision(pet, data);
+				SKSE::log::info("Released: pet {:08X} died while carried.", it->first);
+				events.push_back({ pet, "Piggyback_Released", "Died" });
+				it = g_attached.erase(it);
+				continue;
+			}
+			// A dead host sets its rider down normally: the rider is alive and must land on its feet.
+			if (host->IsDead() && !data.detaching) {
+				data.releaseReason = "HostDied";
+				BeginDetach(pet, data);
+				SKSE::log::info("Detach: pet {:08X}, host {:08X} died.", it->first, data.host);
 			}
 
 			// The rider keeps its own collision layer throughout - see SetHostPushable for why moving
@@ -1138,6 +1233,7 @@ namespace Piggyback
 					const RE::NiPoint3 finalPos = pet->GetPosition();
 					SKSE::log::info("Detach: pet {:08X} released at ({:.1f}, {:.1f}, {:.1f}), layer {}",
 						it->first, finalPos.x, finalPos.y, finalPos.z, GetProxyLayer(pet));
+					events.push_back({ pet, "Piggyback_Released", data.releaseReason });
 
 					it = g_attached.erase(it);
 					continue;
@@ -1161,6 +1257,11 @@ namespace Piggyback
 			data.lastTarget = target;  // reference for measuring, next frame, whether the engine pushed it
 			data.hasLastTarget = true;
 
+			if (data.blend >= 1.0f && !data.attachedNotified) {
+				data.attachedNotified = true;  // on the anchor from this frame: the ride has started
+				events.push_back({ pet, "Piggyback_Attached", "" });
+			}
+
 			if (data.matchRotation) {
 				pet->SetAngle(RE::NiPoint3{ 0.0f, 0.0f, WrapPi(hostYaw + data.rotationOffset) });
 			}
@@ -1168,6 +1269,8 @@ namespace Piggyback
 			++it;
 		}
 
+		lock.unlock();
+		SendEvents(events);
 	}
 
 	// --- Papyrus bindings ------------------------------------------------------------------------
@@ -1178,6 +1281,22 @@ namespace Piggyback
 			RE::BSFixedString a_node, float a_x, float a_y, float a_z, bool a_matchRotation)
 		{
 			return Attach(a_pet, a_host, a_node, a_x, a_y, a_z, a_matchRotation);
+		}
+
+		bool PapyrusAttachInstant(RE::StaticFunctionTag*, RE::Actor* a_pet, RE::Actor* a_host,
+			RE::BSFixedString a_node, float a_x, float a_y, float a_z, bool a_matchRotation)
+		{
+			return Attach(a_pet, a_host, a_node, a_x, a_y, a_z, a_matchRotation, true);
+		}
+
+		RE::Actor* PapyrusGetHost(RE::StaticFunctionTag*, RE::Actor* a_pet)
+		{
+			return GetHost(a_pet);
+		}
+
+		std::vector<RE::Actor*> PapyrusGetRiders(RE::StaticFunctionTag*, RE::Actor* a_host)
+		{
+			return GetRiders(a_host);
 		}
 
 		bool PapyrusSetOffset(RE::StaticFunctionTag*, RE::Actor* a_pet, float a_x, float a_y, float a_z)
@@ -1256,7 +1375,10 @@ namespace Piggyback
 		a_vm->RegisterFunction("SetRiderCollision", "Piggyback", PapyrusSetRiderCollision);
 		a_vm->RegisterFunction("SetReleaseOffset", "Piggyback", PapyrusSetReleaseOffset);
 		a_vm->RegisterFunction("GetVersion", "Piggyback", PapyrusGetVersion);
-		SKSE::log::info("Papyrus functions registered: Piggyback.Attach / SetOffset / Detach / IsAttached / IsInstalled / SetFollowLag / SetFollowMaxDistance / SetTurnSmoothing / SetRotationOffset / SetHostCollision / SetRiderCollision / SetReleaseOffset / GetVersion.");
+		a_vm->RegisterFunction("AttachInstant", "Piggyback", PapyrusAttachInstant);
+		a_vm->RegisterFunction("GetHost", "Piggyback", PapyrusGetHost);
+		a_vm->RegisterFunction("GetRiders", "Piggyback", PapyrusGetRiders);
+		SKSE::log::info("Papyrus functions registered: Piggyback.Attach / SetOffset / Detach / IsAttached / IsInstalled / SetFollowLag / SetFollowMaxDistance / SetTurnSmoothing / SetRotationOffset / SetHostCollision / SetRiderCollision / SetReleaseOffset / GetVersion / AttachInstant / GetHost / GetRiders.");
 		return true;
 	}
 }

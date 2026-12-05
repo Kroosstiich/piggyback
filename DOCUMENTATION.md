@@ -68,6 +68,12 @@ bool Function SetHostCollision(Actor akPet, bool abEnabled) global native
 bool Function SetRiderCollision(Actor akPet, bool abEnabled) global native
 bool Function SetReleaseOffset(Actor akPet, float afX, float afY) global native
 
+; Since 1.4.0
+bool    Function AttachInstant(Actor akPet, Actor akHost, string asNodeName,                                float afX, float afY, float afZ, bool abMatchRotation = true) global native
+Actor   Function GetHost(Actor akPet) global native
+Actor[] Function GetRiders(Actor akHost) global native
+; plus the mod events Piggyback_Attached and Piggyback_Released
+
 ; Since 1.2.2, written in Papyrus (not native), latent
 bool Function ApproachAndAttach(Actor akPet, Actor akHost, string asNodeName, \
                                float afX, float afY, float afZ, bool abMatchRotation = true, \
@@ -86,8 +92,8 @@ Binds `akPet` to a skeleton node of `akHost` and keeps it there every frame.
 | `afX` `afY` `afZ` | Offset from that node, see [coordinate space](#the-coordinate-space) |
 | `abMatchRotation` | If `true`, the rider also turns with the host |
 
-Returns `false` if either actor is invalid. Calling it again on an already attached pet replaces the
-previous attachment.
+Returns `false` if either actor is invalid, or (since 1.4.0) dead. Calling it again on an already
+attached pet replaces the previous attachment.
 
 The node only provides the **anchor point**. Vanilla nodes work fine, so **XPMSSE is not required**.
 Common choices: `"NPC Spine2 [Spn2]"` (upper back), `"NPC Spine1 [Spn1]"`, `"NPC Head [Head]"`.
@@ -208,6 +214,70 @@ Piggyback.SetReleaseOffset(myPet, 0.0, 60.0)   ; set down in front of the host
 The setting belongs to the current attachment: **call it again after every `Attach`**. Returns
 `false` if the actor is not attached.
 
+### `AttachInstant(...)` — since 1.4.0
+
+Same parameters and return value as `Attach`, but **without the entry transition**: the actor is
+placed on its anchor from the very first frame, with no glide and no arc. Meant for mods that bring
+the actor there themselves, for example with a paired animation that ends in the carrying pose,
+where the arc would visibly jostle it before it settles. The exit transition of `Detach` is unchanged.
+
+```papyrus
+if Piggyback.GetVersion() >= 10400
+    Piggyback.AttachInstant(myPet, akHost, "NPC Spine2 [Spn2]", 0.0, -30.0, -5.0, true)
+endif
+```
+
+### `GetHost(akPet)` and `GetRiders(akHost)` — since 1.4.0
+
+`GetHost` returns the actor carrying `akPet`, or `None` if it is not attached. `GetRiders` returns
+every actor attached to `akHost`, in no particular order, as an array (empty if none).
+
+Both still count an actor that is **being set down** (after `Detach`, during the exit transition),
+whereas `IsAttached` already returns `false` there. So `GetHost(a) && !IsAttached(a)` means "on its
+way down".
+
+### Events — since 1.4.0
+
+Piggyback sends two mod events. The **carried actor** is the sender.
+
+```papyrus
+RegisterForModEvent("Piggyback_Attached", "OnPiggybackAttached")
+RegisterForModEvent("Piggyback_Released", "OnPiggybackReleased")
+
+Event OnPiggybackReleased(string asEventName, string asReason, float afUnused, Form akSender)
+    Actor pet = akSender as Actor
+    if pet == myPet
+        myPet.SetDontMove(false)    ; the exit transition is over: safe to hand it back to its AI
+    endif
+EndEvent
+```
+
+| Event | Sent when | `asReason` |
+|---|---|---|
+| `Piggyback_Attached` | The actor reaches its anchor: end of the entry transition, or the first frame with `AttachInstant` | empty |
+| `Piggyback_Released` | The actor is free again | see below |
+
+| `asReason` | Meaning |
+|---|---|
+| `Detached` | Set down after `Detach`, at the end of the exit transition |
+| `Died` | The carried actor died: let go on the spot, without exit transition |
+| `HostDied` | Its host died: set down normally, with the exit transition |
+| `Gone` | Its host no longer exists |
+
+No event is sent when a save is loaded (every attachment is dropped then, see rule 2), nor when
+`Attach` replaces an existing attachment.
+
+### Death — since 1.4.0
+
+Piggyback releases the dead on its own, with no option to turn it off:
+
+- a carried actor that **dies** is let go at once, where it is, so its body falls naturally instead
+  of staying frozen in the air or being carried down;
+- a carried actor whose **host dies** is set down normally, as if `Detach` had been called.
+
+`Attach` and `AttachInstant` also refuse a dead actor. Clear `SetDontMove` from your
+`Piggyback_Released` handler, or the released actor stays frozen.
+
 ### `ApproachAndAttach(...)` — since 1.2.2
 
 `Attach` glides the carried actor from wherever it stands straight to its anchor, over about a
@@ -245,7 +315,7 @@ Things to know:
 
 ### `GetVersion()` — since 1.2.0
 
-The installed DLL version as one number: `major * 10000 + minor * 100 + patch`, so `10300` for 1.3.0.
+The installed DLL version as one number: `major * 10000 + minor * 100 + patch`, so `10400` for 1.4.0.
 Returns `0` when the DLL is missing **or older than 1.2.0** (the function does not exist there). Use it
 before calling anything added after 1.1:
 
@@ -390,7 +460,8 @@ down. Handing control back to the AI during that window means two systems are mo
 the AI walks it one way, the rig puts it back, and it visibly oscillates.
 
 `IsAttached` returns `false` as soon as `Detach` is called, so it cannot be used to detect the end of
-the transition. Wait a second, or drive it from your own timer.
+the transition. Wait a second, or, since 1.4.0, listen for the
+[`Piggyback_Released`](#events--since-140) event, which is sent exactly when it ends.
 
 **2. Re-attach after a save is loaded.**
 
@@ -518,6 +589,8 @@ EndFunction
   animation graph does not use them will stay in its idle. Graph *variables* such as `Speed` are set too,
   but on many creatures they do not drive locomotion, only the events do.
 - **One host per pet.** Attaching a pet to a new host replaces the previous attachment.
+- **The dead are released automatically** since 1.4.0. A mod that wants to carry a corpse cannot
+  use Piggyback for it.
 
 ---
 
@@ -578,7 +651,7 @@ at commit `bedcb1e05418baba7b316a650b6180c2dd6007a8`.
 The vcpkg baseline is pinned separately. The build script and triplet select the
 same compiler toolset.
 
-## Compatibility — 1.3.0
+## Compatibility — 1.4.0
 
 Tested on **Skyrim Steam 1.7.104** with **SKSE 2.3.1** and the matching Address Library
 database. **Skyrim 1.6.1170** is reported working by players. Piggyback is built with

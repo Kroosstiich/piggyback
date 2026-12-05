@@ -75,9 +75,34 @@ bool Function SetRiderCollision(Actor akPet, bool abEnabled) global native
 ; the host. Call it again after every Attach. Returns false if akPet is not attached.
 bool Function SetReleaseOffset(Actor akPet, float afX, float afY) global native
 
-; Version of the installed DLL as one number: major * 10000 + minor * 100 + patch (10300 for 1.3.0).
+; Version of the installed DLL as one number: major * 10000 + minor * 100 + patch (10400 for 1.4.0).
 ; Returns 0 when Piggyback.dll is absent or older than 1.2.0.
 int Function GetVersion() global native
+
+; --- Added in 1.4.0 (GetVersion() >= 10400).
+
+; Same as Attach, but with NO entry transition: akPet is placed on its anchor from the very first frame.
+; For a mod that brings akPet there itself, for example with a paired animation ending in the carry pose.
+bool Function AttachInstant(Actor akPet, Actor akHost, string asNodeName, float afX, float afY, float afZ, bool abMatchRotation = true) global native
+
+; The actor carrying akPet, or None if akPet is not attached. Still returns the host while akPet is being
+; set down (IsAttached is already false by then).
+Actor Function GetHost(Actor akPet) global native
+
+; Every actor attached to akHost, in no particular order (empty array if none). Includes actors being
+; set down, like GetHost.
+Actor[] Function GetRiders(Actor akHost) global native
+
+; Mod events (1.4.0), sent with the carried actor as the sender:
+;   RegisterForModEvent("Piggyback_Attached", "OnPiggybackAttached")
+;   RegisterForModEvent("Piggyback_Released", "OnPiggybackReleased")
+;   Event OnPiggybackReleased(string asEventName, string asReason, float afUnused, Form akSender)
+; Piggyback_Attached: akSender has reached its anchor (end of the entry transition; at once with
+; AttachInstant). asReason is empty.
+; Piggyback_Released: akSender is free again. asReason is "Detached" (set down after Detach), "Died"
+; (it died while carried: let go on the spot, no exit transition), "HostDied" (its host died: set down
+; normally) or "Gone" (its host no longer exists). Not sent when a save is loaded.
+; Since 1.4.0 the dead are released automatically, and Attach refuses a dead actor.
 
 ; Since 1.2.2. Same as Attach, but akPet first WALKS to a spot afApproachDistance units behind akHost,
 ; driven by the game's own AI (pathfinding, real walk/run animations), and only then does the short

@@ -11,8 +11,10 @@ namespace Piggyback
 	// Deliberately predictable, so the position can be tuned without guessing a bone's local axes.
 	// A smooth transition brings the actor to the anchor point. Replaces any previous attachment of the
 	// same pet. Returns false if either actor is invalid.
+	// a_instant (1.4.0, AttachInstant in Papyrus): no entry transition, the pet is placed on the anchor
+	// from the first frame. Meant for consumers that bring it there themselves (paired animations).
 	bool Attach(RE::Actor* a_pet, RE::Actor* a_host, RE::BSFixedString a_node,
-		float a_x, float a_y, float a_z, bool a_matchRotation);
+		float a_x, float a_y, float a_z, bool a_matchRotation, bool a_instant = false);
 
 	// Updates the offset of an ALREADY attached pet without detaching it: the new position is picked up
 	// from the next frame (per-frame repositioning reads the current offset). This is what lets a mod
@@ -68,7 +70,13 @@ namespace Piggyback
 	// current attachment. Returns false if the pet is not attached or a value is not a number.
 	bool SetReleaseOffset(RE::Actor* a_pet, float a_x, float a_y);
 
-	// DLL version as a single number: major * 10000 + minor * 100 + patch (10300 for 1.3.0). Lets a
+	// Introspection (1.4.0). GetHost: the pet's host, or nullptr when it is not attached; still
+	// returned during the exit transition (IsAttached is already false there). GetRiders: every pet
+	// attached to a_host, in no particular order, same rule for the exit transition.
+	RE::Actor*              GetHost(RE::Actor* a_pet);
+	std::vector<RE::Actor*> GetRiders(RE::Actor* a_host);
+
+	// DLL version as a single number: major * 10000 + minor * 100 + patch (10400 for 1.4.0). Lets a
 	// consumer check that a function exists before calling it; IsInstalled stays the presence probe.
 	std::int32_t GetVersion();
 
@@ -77,6 +85,7 @@ namespace Piggyback
 
 	// Called EVERY FRAME from the PlayerCharacter::Update hook (see hook.cpp).
 	// a_delta: time elapsed since the previous frame, used by the transitions.
+	// Also releases on death (1.4.0) and sends the mod events Piggyback_Attached / Piggyback_Released.
 	void UpdateAll(float a_delta);
 
 	// Exposes the API to Papyrus (script "Piggyback").
