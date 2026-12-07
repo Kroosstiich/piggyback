@@ -11,6 +11,8 @@ contract, and no released function ever changes signature.
 - **`AttachInstant(...)`**: same as `Attach`, without the entry transition. The actor is placed on its
   anchor from the first frame, for mods that bring it there themselves with a paired animation.
   Requested by the author of *Carry Me*.
+- **`DetachInstant(akPet)`**: same as `Detach`, without the exit transition. The actor is released on the
+  spot, for mods that set it down themselves with a paired dismount animation.
 - **`GetHost(akPet)`** and **`GetRiders(akHost)`**: who carries whom.
 - **Mod events** `Piggyback_Attached` (the actor reached its anchor) and `Piggyback_Released` (the actor
   is free again, with the reason: `Detached`, `Died`, `HostDied` or `Gone`). The end of `Detach` can now

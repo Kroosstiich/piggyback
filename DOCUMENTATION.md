@@ -72,6 +72,7 @@ bool Function SetReleaseOffset(Actor akPet, float afX, float afY) global native
 bool    Function AttachInstant(Actor akPet, Actor akHost, string asNodeName,                                float afX, float afY, float afZ, bool abMatchRotation = true) global native
 Actor   Function GetHost(Actor akPet) global native
 Actor[] Function GetRiders(Actor akHost) global native
+bool    Function DetachInstant(Actor akPet) global native
 ; plus the mod events Piggyback_Attached and Piggyback_Released
 
 ; Since 1.2.2, written in Papyrus (not native), latent
@@ -220,12 +221,22 @@ Same parameters and return value as `Attach`, but **without the entry transition
 placed on its anchor from the very first frame, with no glide and no arc. Meant for mods that bring
 the actor there themselves, for example with a paired animation that ends in the carrying pose,
 where the arc would visibly jostle it before it settles. The exit transition of `Detach` is unchanged.
+Called on an actor that is already attached, it moves it to the new node and offset at once
+(`SetOffset` slides it there instead). Like `Attach`, it resets the other settings.
 
 ```papyrus
 if Piggyback.GetVersion() >= 10400
     Piggyback.AttachInstant(myPet, akHost, "NPC Spine2 [Spn2]", 0.0, -30.0, -5.0, true)
 endif
 ```
+
+### `DetachInstant(akPet)` — since 1.4.0
+
+Same as `Detach`, but **without the exit transition**: the actor is released where it stands, with
+its collision and animation handed back exactly as after `Detach`. Meant for mods that set the actor
+down themselves, for example with a paired dismount animation. If nothing does, an actor released
+in mid-air simply falls. It also ends an exit transition already in progress. Returns `false` if the
+actor is not attached.
 
 ### `GetHost(akPet)` and `GetRiders(akHost)` — since 1.4.0
 
@@ -259,7 +270,7 @@ EndEvent
 
 | `asReason` | Meaning |
 |---|---|
-| `Detached` | Set down after `Detach`, at the end of the exit transition |
+| `Detached` | Set down after `Detach` (at the end of the exit transition), or released by `DetachInstant` |
 | `Died` | The carried actor died: let go on the spot, without exit transition |
 | `HostDied` | Its host died: set down normally, with the exit transition |
 | `Gone` | Its host no longer exists |

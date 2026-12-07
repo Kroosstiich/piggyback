@@ -24,7 +24,8 @@ namespace Piggyback
 
 	// Detaches a_pet: exit transition (set down on the ground behind the host), then it returns to its
 	// normal AI. Returns false if it was not attached.
-	bool Detach(RE::Actor* a_pet);
+	// a_instant (1.4.0): released on the spot with no exit transition (also ends one in progress).
+	bool Detach(RE::Actor* a_pet, bool a_instant = false);
 
 	bool IsAttached(RE::Actor* a_pet);
 

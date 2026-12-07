@@ -674,24 +674,39 @@ namespace Piggyback
 		return true;
 	}
 
-	bool Detach(RE::Actor* a_pet)
+	bool Detach(RE::Actor* a_pet, bool a_instant)
 	{
 		if (!a_pet) {
 			return false;
 		}
-		std::lock_guard lock(g_mutex);
+		std::unique_lock lock(g_mutex);
 		auto it = g_attached.find(a_pet->GetFormID());
 		if (it == g_attached.end()) {
 			return false;
 		}
-		if (it->second.detaching) {
-			return true;  // already detaching
+
+		if (!a_instant) {
+			if (it->second.detaching) {
+				return true;  // already detaching
+			}
+			BeginDetach(a_pet, it->second);
+			SKSE::log::info("Detach: pet {:08X} (exit transition, collision restored to layer {}, animation reset)",
+				a_pet->GetFormID(), GetProxyLayer(a_pet));
+			return true;
 		}
 
-		BeginDetach(a_pet, it->second);
-
-		SKSE::log::info("Detach: pet {:08X} (exit transition, collision restored to layer {}, animation reset)",
-			a_pet->GetFormID(), GetProxyLayer(a_pet));
+		// Instant (1.4.0): released where it stands, no exit arc. Same handover as the normal exit
+		// (collision back, animation reset), just without the carry down. Also cuts short an exit
+		// already in progress. Landing is the caller's business (typically a dismount animation).
+		if (!it->second.detaching) {
+			BeginDetach(a_pet, it->second);
+		}
+		const RE::NiPoint3 pos = a_pet->GetPosition();
+		SKSE::log::info("DetachInstant: pet {:08X} released on the spot at ({:.1f}, {:.1f}, {:.1f}), layer {}",
+			a_pet->GetFormID(), pos.x, pos.y, pos.z, GetProxyLayer(a_pet));
+		g_attached.erase(it);
+		lock.unlock();
+		SendEvents({ { a_pet, "Piggyback_Released", "Detached" } });
 		return true;
 	}
 
@@ -1309,6 +1324,11 @@ namespace Piggyback
 			return Detach(a_pet);
 		}
 
+		bool PapyrusDetachInstant(RE::StaticFunctionTag*, RE::Actor* a_pet)
+		{
+			return Detach(a_pet, true);
+		}
+
 		bool PapyrusIsAttached(RE::StaticFunctionTag*, RE::Actor* a_pet)
 		{
 			return IsAttached(a_pet);
@@ -1378,7 +1398,8 @@ namespace Piggyback
 		a_vm->RegisterFunction("AttachInstant", "Piggyback", PapyrusAttachInstant);
 		a_vm->RegisterFunction("GetHost", "Piggyback", PapyrusGetHost);
 		a_vm->RegisterFunction("GetRiders", "Piggyback", PapyrusGetRiders);
-		SKSE::log::info("Papyrus functions registered: Piggyback.Attach / SetOffset / Detach / IsAttached / IsInstalled / SetFollowLag / SetFollowMaxDistance / SetTurnSmoothing / SetRotationOffset / SetHostCollision / SetRiderCollision / SetReleaseOffset / GetVersion / AttachInstant / GetHost / GetRiders.");
+		a_vm->RegisterFunction("DetachInstant", "Piggyback", PapyrusDetachInstant);
+		SKSE::log::info("Papyrus functions registered: Piggyback.Attach / SetOffset / Detach / IsAttached / IsInstalled / SetFollowLag / SetFollowMaxDistance / SetTurnSmoothing / SetRotationOffset / SetHostCollision / SetRiderCollision / SetReleaseOffset / GetVersion / AttachInstant / GetHost / GetRiders / DetachInstant.");
 		return true;
 	}
 }

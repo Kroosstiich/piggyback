@@ -55,6 +55,7 @@ bool Function SetReleaseOffset(Actor akPet, float afX, float afY) global native
 bool    Function AttachInstant(Actor akPet, Actor akHost, string asNodeName, float afX, float afY, float afZ, bool abMatchRotation = true) global native
 Actor   Function GetHost(Actor akPet) global native
 Actor[] Function GetRiders(Actor akHost) global native
+bool    Function DetachInstant(Actor akPet) global native
 ```
 
 ```papyrus
@@ -76,7 +77,7 @@ very same frame, and `SetFollowMaxDistance()` (1.2.1) optionally limits how far 
 hop onto it, instead of a long leap.
 `SetRiderCollision()` and `SetReleaseOffset()` (1.3.0) stop a close rider and its host from
 pushing each other, and choose where the rider is set down.
-`AttachInstant()` (1.4.0) skips the entry transition, for paired animations; `GetHost()` and
+`AttachInstant()` and `DetachInstant()` (1.4.0) skip the entry and exit transitions, for paired animations; `GetHost()` and
 `GetRiders()` (1.4.0) tell who carries whom; the mod events `Piggyback_Attached` and
 `Piggyback_Released` (1.4.0) report when a ride starts and ends. Since 1.4.0 the dead are released
 automatically.

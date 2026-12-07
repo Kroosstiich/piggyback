@@ -93,13 +93,18 @@ Actor Function GetHost(Actor akPet) global native
 ; set down, like GetHost.
 Actor[] Function GetRiders(Actor akHost) global native
 
+; Same as Detach, but with NO exit transition: akPet is released where it stands, possibly in mid-air
+; (it then falls). For a mod that sets akPet down itself, for example with a paired dismount animation.
+; Also ends an exit transition already in progress. Returns false if akPet was not attached.
+bool Function DetachInstant(Actor akPet) global native
+
 ; Mod events (1.4.0), sent with the carried actor as the sender:
 ;   RegisterForModEvent("Piggyback_Attached", "OnPiggybackAttached")
 ;   RegisterForModEvent("Piggyback_Released", "OnPiggybackReleased")
 ;   Event OnPiggybackReleased(string asEventName, string asReason, float afUnused, Form akSender)
 ; Piggyback_Attached: akSender has reached its anchor (end of the entry transition; at once with
 ; AttachInstant). asReason is empty.
-; Piggyback_Released: akSender is free again. asReason is "Detached" (set down after Detach), "Died"
+; Piggyback_Released: akSender is free again. asReason is "Detached" (Detach or DetachInstant), "Died"
 ; (it died while carried: let go on the spot, no exit transition), "HostDied" (its host died: set down
 ; normally) or "Gone" (its host no longer exists). Not sent when a save is loaded.
 ; Since 1.4.0 the dead are released automatically, and Attach refuses a dead actor.
